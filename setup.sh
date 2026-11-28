@@ -35,7 +35,7 @@ if [ "$ARCH" != "aarch64" ] && [ "$ARCH" != "arm64" ]; then
 fi
 
 # Configuration
-SETUP_VERSION="2.4.0"
+SETUP_VERSION="2.4.1"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 GLIBC_PREFIX="${PREFIX}/glibc"
 LD_SO="${GLIBC_PREFIX}/lib/ld-linux-aarch64.so.1"
@@ -325,19 +325,145 @@ cp.spawnSync = function (file, args, options) {
   return origSpawnSync.call(this, rewriteFile(file), args, options);
 };
 
-// 4. Enable Termux touch-scroll mouse tracking: Termux's TerminalEmulator ignores
-// DECSET 1003 (\x1b[?1003h, any-event mouse tracking) and only activates wheel
-// mouse events on DECSET 1000/1002. Without 1002h in alternate-screen mode, Termux
-// converts vertical touch swipes into Up/Down arrow keys (cycling prompt history).
+// 4. Enable Termux touch-scroll mouse tracking, track bracketed paste mode,
+// and normalize copyToPrimary OSC 52 sequences for Termux's Base64 decoder.
+let bracketedPasteActive = false;
 if (process.stdout && typeof process.stdout.write === 'function') {
   const origStdoutWrite = process.stdout.write;
   process.stdout.write = function (chunk, encoding, cb) {
-    if (typeof chunk === 'string' && chunk.includes('\x1b[?1003h') && !chunk.includes('\x1b[?1002h')) {
-      chunk = chunk.replaceAll('\x1b[?1003h', '\x1b[?1002h\x1b[?1003h');
+    if (typeof chunk === 'string') {
+      const bpOn = chunk.lastIndexOf('\x1b[?2004h');
+      const bpOff = chunk.lastIndexOf('\x1b[?2004l');
+      if (bpOn !== -1 || bpOff !== -1) {
+        bracketedPasteActive = bpOn > bpOff;
+      }
+      if (process.env.COPILOT_TERMUX_MOUSE_SCROLL !== '0' && chunk.includes('\x1b[?1003h') && !chunk.includes('\x1b[?1002h')) {
+        chunk = chunk.replaceAll('\x1b[?1003h', '\x1b[?1002h\x1b[?1003h');
+      }
+      if (chunk.includes('\x1b]52;p!;')) {
+        chunk = chunk.replace(/\x1b\]52;p!;([A-Za-z0-9+/=]+);(\x07|\x1b\\)/g, '\x1b]52;c;$1$2');
+      }
     }
     return origStdoutWrite.call(this, chunk, encoding, cb);
   };
 }
+
+// 5. Auto-bracket unbracketed multiline pastes from Android soft keyboards while DECSET 2004 is active
+if (process.stdin && typeof process.stdin.emit === 'function') {
+  const PASTE_START = Buffer.from('\x1b[200~');
+  const PASTE_END = Buffer.from('\x1b[201~');
+  let inTerminalPaste = false;
+  let markerTail = Buffer.alloc(0);
+  const origStdinEmit = process.stdin.emit;
+  process.stdin.emit = function (event, chunk, ...rest) {
+    if (event === 'data' && chunk != null) {
+      if (!bracketedPasteActive) {
+        inTerminalPaste = false;
+        markerTail = Buffer.alloc(0);
+      } else {
+        const isBuf = Buffer.isBuffer(chunk);
+        const buf = isBuf ? chunk : Buffer.from(String(chunk), 'utf8');
+        const scan = markerTail.length > 0 ? Buffer.concat([markerTail, buf]) : buf;
+        const startIdx = scan.lastIndexOf(PASTE_START);
+        const endIdx = scan.lastIndexOf(PASTE_END);
+        const wasInTerminalPaste = inTerminalPaste;
+        if (startIdx !== -1 || endIdx !== -1) {
+          inTerminalPaste = startIdx > endIdx;
+        }
+        markerTail = scan.length > 5 ? scan.subarray(scan.length - 5) : scan;
+        if (!wasInTerminalPaste && !inTerminalPaste && startIdx === -1 && endIdx === -1 &&
+            buf.length > 1 && !buf.includes(0x1b) && (buf.includes(0x0d) || buf.includes(0x0a))) {
+          const wrapped = Buffer.concat([PASTE_START, buf, PASTE_END]);
+          chunk = isBuf ? wrapped : wrapped.toString('utf8');
+        }
+      }
+    }
+    return origStdinEmit.call(this, event, chunk, ...rest);
+  };
+}
+
+// 6. Bridge cli-native.node clipboard calls to termux-clipboard-set/get when available
+const TERMUX_CLIP_SET = `${PREFIX}/bin/termux-clipboard-set`;
+const TERMUX_CLIP_GET = `${PREFIX}/bin/termux-clipboard-get`;
+const TERMUX_API_TIMEOUT_MS = 1000;
+const TERMUX_API_COOLDOWN_MS = 60000;
+let termuxApiBlockedUntil = 0;
+
+// shortcut: 1s timeout + 60s cooldown skips unresponsive Termux:API; upgrade to explicit capability check if Termux adds one
+function runTermuxClipboard(bin, input) {
+  if (Date.now() < termuxApiBlockedUntil || !fs.existsSync(bin)) {
+    return Promise.reject(new Error('Termux clipboard helper unavailable'));
+  }
+  return new Promise((resolve, reject) => {
+    const env = { ...process.env };
+    delete env.LD_LIBRARY_PATH;
+    if (fs.existsSync(TERMUX_EXEC_SO)) {
+      env.LD_PRELOAD = TERMUX_EXEC_SO;
+    } else {
+      delete env.LD_PRELOAD;
+    }
+    const child = cp.spawn(bin, [], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+    const chunks = [];
+    let settled = false;
+    const finish = (err, out) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) {
+        termuxApiBlockedUntil = Date.now() + TERMUX_API_COOLDOWN_MS;
+        reject(err);
+      } else {
+        resolve(out);
+      }
+    };
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      finish(new Error('Termux clipboard helper timed out'));
+    }, TERMUX_API_TIMEOUT_MS);
+    timer.unref?.();
+    if (child.stdout) child.stdout.on('data', (d) => chunks.push(d));
+    child.on('error', (err) => finish(err));
+    child.on('close', (code) => {
+      if (code === 0) finish(null, Buffer.concat(chunks).toString('utf8'));
+      else finish(new Error(`Termux clipboard helper exited with ${code}`));
+    });
+    if (child.stdin) {
+      if (input !== undefined) child.stdin.end(input, 'utf8');
+      else child.stdin.end();
+    }
+  });
+}
+
+const origDlopen = process.dlopen;
+process.dlopen = function (mod, filename, ...rest) {
+  const res = origDlopen.call(this, mod, filename, ...rest);
+  if (typeof filename === 'string' && filename.endsWith('cli-native.node') && mod && mod.exports) {
+    try {
+      const exp = mod.exports;
+      if (typeof exp.clipboardSetText === 'function') {
+        const origSet = exp.clipboardSetText;
+        exp.clipboardSetText = async (text) => {
+          try {
+            await runTermuxClipboard(TERMUX_CLIP_SET, String(text ?? ''));
+          } catch {
+            return origSet(text);
+          }
+        };
+      }
+      if (typeof exp.clipboardGetText === 'function') {
+        const origGet = exp.clipboardGetText;
+        exp.clipboardGetText = async () => {
+          try {
+            return await runTermuxClipboard(TERMUX_CLIP_GET);
+          } catch {
+            return origGet();
+          }
+        };
+      }
+    } catch {}
+  }
+  return res;
+};
 EOF
     print_success "Preload hook created at $PRELOAD_CJS"
 
@@ -616,16 +742,25 @@ run_self_test() {
     run_cmd "Shell wrapper executes #!/usr/bin/env shebang without parent LD_PRELOAD" \
         env -u LD_PRELOAD "$SHELL_WRAPPER" -c \
         'f=$(mktemp) && printf "#!/usr/bin/env sh\necho shebang-ok\n" > "$f" && chmod +x "$f" && out=$("$f") && rm -f "$f" && [ "$out" = "shebang-ok" ]'
-    run_cmd "Preload hook rewrites /bin/sh, sets Termux env and enables DECSET 1002 mouse scroll" \
-        env -u TMPDIR -u DBUS_SESSION_BUS_ADDRESS PRELOAD_CJS="$PRELOAD_CJS" node -e '
+    run_cmd "Preload hook rewrites /bin/sh, sets Termux env, DECSET 1002, OSC 52, paste guard and dlopen" \
+        env -u TMPDIR -u DBUS_SESSION_BUS_ADDRESS -u COPILOT_TERMUX_MOUSE_SCROLL PRELOAD_CJS="$PRELOAD_CJS" node -e '
             let captured = "";
             const origWrite = process.stdout.write.bind(process.stdout);
             process.stdout.write = (chunk, enc, cb) => {
-                if (typeof chunk === "string" && chunk.includes("\x1b[?")) {
+                if (typeof chunk === "string" && (chunk.includes("\x1b[?") || chunk.includes("\x1b]52;"))) {
                     captured += chunk;
                     return true;
                 }
                 return origWrite(chunk, enc, cb);
+            };
+            const origDlopen = process.dlopen;
+            let origSetCalled = false;
+            let origGetCalled = false;
+            process.dlopen = (mod) => {
+                mod.exports = {
+                    clipboardSetText: async () => { origSetCalled = true; },
+                    clipboardGetText: async () => { origGetCalled = true; return "fallback-clip"; },
+                };
             };
             require(process.env.PRELOAD_CJS);
             const assert = require("node:assert");
@@ -638,6 +773,51 @@ run_self_test() {
             assert.strictEqual(res.stdout.trim(), "preload-ok");
             process.stdout.write("\x1b[?1003h\x1b[?1006h");
             assert.strictEqual(captured, "\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+            captured = "";
+            process.stdout.write("\x1b]52;p!;aGVsbG8=;\x07");
+            assert.strictEqual(captured, "\x1b]52;c;aGVsbG8=\x07");
+            captured = "";
+            const stdinChunks = [];
+            const onData = (d) => stdinChunks.push(Buffer.isBuffer(d) ? d.toString("utf8") : String(d));
+            process.stdin.on("data", onData);
+            process.stdout.write("\x1b[?2004h");
+            process.stdin.emit("data", Buffer.from("line1\rline2"));
+            process.stdin.emit("data", Buffer.from("\r"));
+            process.stdin.emit("data", Buffer.from("\x1b[<64;1;1M"));
+            process.stdin.emit("data", Buffer.from("\x1b[200~"));
+            process.stdin.emit("data", Buffer.from("a\rb"));
+            process.stdin.emit("data", Buffer.from("\x1b[201~"));
+            process.stdin.removeListener("data", onData);
+            process.stdin.pause();
+            assert.deepStrictEqual(stdinChunks, [
+                "\x1b[200~line1\rline2\x1b[201~",
+                "\r",
+                "\x1b[<64;1;1M",
+                "\x1b[200~",
+                "a\rb",
+                "\x1b[201~",
+            ]);
+            const fakeMod = { exports: {} };
+            process.dlopen(fakeMod, "/tmp/prebuilds/linux-arm64/cli-native.node");
+            assert.strictEqual(typeof fakeMod.exports.clipboardSetText, "function");
+            assert.strictEqual(typeof fakeMod.exports.clipboardGetText, "function");
+            process.dlopen = origDlopen;
+        '
+    run_cmd "COPILOT_TERMUX_MOUSE_SCROLL=0 disables DECSET 1002 injection" \
+        env COPILOT_TERMUX_MOUSE_SCROLL=0 PRELOAD_CJS="$PRELOAD_CJS" node -e '
+            let captured = "";
+            const origWrite = process.stdout.write.bind(process.stdout);
+            process.stdout.write = (chunk, enc, cb) => {
+                if (typeof chunk === "string" && chunk.includes("\x1b[?")) {
+                    captured += chunk;
+                    return true;
+                }
+                return origWrite(chunk, enc, cb);
+            };
+            require(process.env.PRELOAD_CJS);
+            const assert = require("node:assert");
+            process.stdout.write("\x1b[?1003h\x1b[?1006h");
+            assert.strictEqual(captured, "\x1b[?1003h\x1b[?1006h");
         '
     run_cmd "copilot --binary-version runs" "$PREFIX/bin/copilot" --binary-version
     run_cmd "copilot --version runs" "$PREFIX/bin/copilot" --version
