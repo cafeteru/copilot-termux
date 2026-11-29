@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-11-28
+
+### Fixed
+- Rewrote malformed `copyToPrimary` OSC 52 sequences (`\x1b]52;p!;<base64>;\x07` -> `\x1b]52;c;<base64>\x07`) so Termux's Base64 decoder accepts copied text.
+- Auto-bracketed unbracketed multiline pastes from Android soft keyboards (Gboard/Samsung IME) while `DECSET 2004` is active so embedded `\r` characters do not submit lines prematurely.
+- Bridged `cli-native.node` `clipboardSetText`/`clipboardGetText` calls to `termux-clipboard-set`/`termux-clipboard-get` with a 1s timeout and 60s failure cooldown for safe fallback when Termux:API is unavailable.
+- Added `COPILOT_TERMUX_MOUSE_SCROLL=0` option to disable `DECSET 1002` injection when native Termux long-press selection or tap-to-keyboard is preferred.
+
+### Known Limitations
+- Termux's native long-press selection cannot span beyond the currently visible viewport in Copilot's alternate-screen TUI (`\x1b[?1049h`) and cancels when scrolling (`rowsInHistory == 0`). Use `/copy`, `copyOnCodeBlockClick`, or `/share file` for multi-screen copies.
+
 ## [2.4.0] - 2026-11-11
 
 ### Changed
