@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.4.2] - 2026-12-08
+
+### Fixed
+- Disabled `requireViewBeforeApprove` in `cli-main.js` via `node:module` `registerHooks` in `copilot-termux-preload.cjs` so authorization prompts on Termux's short mobile viewport (especially with soft keyboard open and no `PgUp`/`PgDn` keys) never silently lock "1. Yes" against Enter.
+- Narrowed the Android soft-keyboard multiline paste guard in `copilot-termux-preload.cjs` to wrap chunks only when non-newline characters follow `\r`/`\n`, preventing `\r\n`, fast double-Enter (`\r\r`), or `1\r` from being misclassified as a bracketed paste.
+- Replaced the removed `--binary-version` check in `self-test` with `--help` for Copilot CLI 1.0.123+.
+
 ## [2.4.1] - 2026-11-28
 
 ### Fixed

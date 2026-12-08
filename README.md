@@ -12,8 +12,9 @@ Why earlier approaches failed on modern Android (Android 14/15+):
 3. **Android Phantom Process Killer & D-Bus keyring leaks:** Without a D-Bus session guard, CLI tools (`gh`, `glab`, keyring probes) auto-spawn orphaned `dbus-daemon --fork` processes on every invocation, hitting Android's 32-child phantom process limit and terminating the Copilot session mid-turn.
 4. **Termux paths & DNS:** Android lacks a writable `/tmp`, `/etc/resolv.conf`, and standard `/etc/ssl` paths; Copilot requires `TMPDIR=$PREFIX/tmp`, `resolv-conf` (`$PREFIX/etc/resolv.conf`), and `$PREFIX/etc/tls/cert.pem` + `$PREFIX/etc/tls/certs`.
 5. **Termux touch scrolling (`DECSET 1003` vs `1002`):** Copilot CLI enables mouse tracking with `MOUSE_ANY` (`\x1b[?1003h\x1b[?1006h`) without `DECSET 1002` (`\x1b[?1002h`). Termux's `TerminalEmulator` ignores mode `1003` and only activates mouse-wheel scroll events (`64`/`65`) when mode `1000` or `1002` is enabled; otherwise, vertical finger swipes in alternate-screen mode emit `Up`/`Down` arrow keys and cycle prompt history instead of scrolling the conversation. The preload hook injects `\x1b[?1002h` alongside `\x1b[?1003h` so touch scrolling works natively (set `COPILOT_TERMUX_MOUSE_SCROLL=0` if you prefer native Termux long-press selection and tap-to-keyboard).
-6. **Clipboard & multiline paste on Termux:** The preload hook normalizes `copyToPrimary` OSC 52 sequences (`p!;...;` -> `c;...`) for Termux's Base64 decoder, auto-brackets unbracketed multiline IME pastes while `DECSET 2004` is active, and bridges `cli-native.node` clipboard calls to `termux-clipboard-set`/`termux-clipboard-get` (with a 1s timeout + cooldown when Termux:API is unavailable).
+6. **Clipboard & multiline paste on Termux:** The preload hook normalizes `copyToPrimary` OSC 52 sequences (`p!;...;` -> `c;...`) for Termux's Base64 decoder, auto-brackets unbracketed multiline IME pastes while `DECSET 2004` is active (only when text follows `\r`/`\n`, keeping `\r\n` and fast Enter sequences untouched), and bridges `cli-native.node` clipboard calls to `termux-clipboard-set`/`termux-clipboard-get` (with a 1s timeout + cooldown when Termux:API is unavailable).
    - **Known limitation (alternate-screen selection):** Because Copilot CLI always runs in alternate-screen mode (`\x1b[?1049h`), Termux's alternate buffer has zero scrollback lines, so native long-press selection is limited to the currently visible viewport and cancels if the screen scrolls. Use `/copy` for the full last response, enable `copyOnCodeBlockClick` under `/settings` -> Input to tap-copy code blocks, use `/share file` to export the full session to Markdown, or hide the soft keyboard first to fit more visible lines.
+7. **Authorization prompt approval on mobile viewports:** Since Copilot CLI 1.0.123, long permission prompts enforce `requireViewBeforeApprove`, silently disabling approval choices until `PgUp`/`PgDn` scrolls to the end. Because Termux's soft keyboard shrinks viewport height and lacks `PgUp`/`PgDn`, the preload hook uses `node:module` `registerHooks` to default `requireViewBeforeApprove` to `false` when loading `cli-main.js` so Enter always authorizes.
 
 This script runs `@github/copilot-linux-arm64/copilot` directly via Termux's native glibc dynamic linker (`$PREFIX/glibc/lib/ld-linux-aarch64.so.1`) without `proot` and without `patchelf`.
 
@@ -54,7 +55,7 @@ What `self-test` checks:
 - Shell wrapper restoration of `LD_PRELOAD`, `TMPDIR`, and `DBUS_SESSION_BUS_ADDRESS` when spawned from an clean-env parent (simulating `runtime.node`)
 - Shebang execution (`#!/usr/bin/env sh`) through the shell wrapper
 - Node preload hook `/bin/sh` path rewriting and environment setup
-- `copilot --binary-version` and `copilot --version` execution
+- `copilot --help` and `copilot --version` execution
 
 ## Usage
 
