@@ -57,6 +57,14 @@ What `self-test` checks:
 - Node preload hook `/bin/sh` path rewriting and environment setup
 - `copilot --help` and `copilot --version` execution
 
+### Run unit and upstream compatibility tests
+
+Run the Node unit tests and upstream CLI contract checks locally:
+
+```bash
+node --test tests/*.test.mjs
+```
+
 ## Usage
 
 ```bash

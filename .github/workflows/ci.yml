@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run preload unit tests
+        run: node --test tests/preload.test.mjs
+
+      - name: Install and extract latest @github/copilot
+        run: |
+          mkdir -p /tmp/copilot-upstream /tmp/copilot-cache
+          npm --prefix /tmp/copilot-upstream install --no-save @github/copilot @github/copilot-linux-x64
+          COPILOT_BIN=/tmp/copilot-upstream/node_modules/@github/copilot-linux-x64/copilot
+          XDG_CACHE_HOME=/tmp/copilot-cache COPILOT_SEA_EXTRACT_ONLY=1 "$COPILOT_BIN"
+          PKG_DIR=$(ls -d /tmp/copilot-cache/copilot/pkg/linux-x64/* | sort -V | tail -n 1)
+          echo "COPILOT_BIN=$COPILOT_BIN" >> "$GITHUB_ENV"
+          echo "COPILOT_PKG_DIR=$PKG_DIR" >> "$GITHUB_ENV"
+
+      - name: Run upstream compatibility tests
+        env:
+          CI: 'true'
+        run: node --test tests/upstream-compat.test.mjs
+
+      - name: Run upstream CLI smoke checks
+        run: |
+          "$COPILOT_BIN" --version
+          "$COPILOT_BIN" --help >/dev/null
+          XDG_CACHE_HOME=/tmp/copilot-cache "$COPILOT_BIN" plugin list >/dev/null
