@@ -35,7 +35,7 @@ if [ "$ARCH" != "aarch64" ] && [ "$ARCH" != "arm64" ]; then
 fi
 
 # Configuration
-SETUP_VERSION="2.4.1"
+SETUP_VERSION="2.4.2"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 GLIBC_PREFIX="${PREFIX}/glibc"
 LD_SO="${GLIBC_PREFIX}/lib/ld-linux-aarch64.so.1"
@@ -371,8 +371,10 @@ if (process.stdin && typeof process.stdin.emit === 'function') {
           inTerminalPaste = startIdx > endIdx;
         }
         markerTail = scan.length > 5 ? scan.subarray(scan.length - 5) : scan;
+        const nlIdx = buf.findIndex((b) => b === 0x0d || b === 0x0a);
+        const hasTextAfterNl = nlIdx !== -1 && buf.subarray(nlIdx + 1).some((b) => b !== 0x0d && b !== 0x0a);
         if (!wasInTerminalPaste && !inTerminalPaste && startIdx === -1 && endIdx === -1 &&
-            buf.length > 1 && !buf.includes(0x1b) && (buf.includes(0x0d) || buf.includes(0x0a))) {
+            !buf.includes(0x1b) && hasTextAfterNl) {
           const wrapped = Buffer.concat([PASTE_START, buf, PASTE_END]);
           chunk = isBuf ? wrapped : wrapped.toString('utf8');
         }
@@ -464,6 +466,33 @@ process.dlopen = function (mod, filename, ...rest) {
   }
   return res;
 };
+
+// 7. Disable requireViewBeforeApprove in cli-main.js on Termux's small mobile viewport
+// (soft keyboards shrink height and lack PgUp/PgDn, while touch scroll doesn't scroll dialog bodies,
+// leaving "1. Yes" silently disabled when pressing Enter).
+// shortcut: regex-patches minified default prop via module.registerHooks; upgrade if Copilot exposes a setting/env var
+try {
+  const mod = require('node:module');
+  if (typeof mod.registerHooks === 'function') {
+    mod.registerHooks({
+      load(url, context, nextLoad) {
+        const res = nextLoad(url, context);
+        if (typeof url === 'string' && url.endsWith('/cli-main.js') && res && res.source != null) {
+          const src = typeof res.source === 'string'
+            ? res.source
+            : Buffer.from(res.source).toString('utf8');
+          if (src.includes('requireViewBeforeApprove')) {
+            res.source = src.replace(
+              /(requireViewBeforeApprove(?::[A-Za-z0-9_$]+)?=)(?:!0|true)\b/g,
+              '$1!1'
+            );
+          }
+        }
+        return res;
+      },
+    });
+  }
+} catch {}
 EOF
     print_success "Preload hook created at $PRELOAD_CJS"
 
@@ -513,7 +542,7 @@ LAST_CHECK="\${XDG_CACHE_HOME:-\$HOME/.cache}/copilot/last_setup_check"
 # Check for updates and prompt user in interactive sessions
 skip_check=0
 case "\${1:-}" in
-    --version|-v|--binary-version|--help|-h|update)
+    --version|-v|version|--binary-version|--help|-h|update)
         skip_check=1
         ;;
 esac
@@ -742,66 +771,89 @@ run_self_test() {
     run_cmd "Shell wrapper executes #!/usr/bin/env shebang without parent LD_PRELOAD" \
         env -u LD_PRELOAD "$SHELL_WRAPPER" -c \
         'f=$(mktemp) && printf "#!/usr/bin/env sh\necho shebang-ok\n" > "$f" && chmod +x "$f" && out=$("$f") && rm -f "$f" && [ "$out" = "shebang-ok" ]'
-    run_cmd "Preload hook rewrites /bin/sh, sets Termux env, DECSET 1002, OSC 52, paste guard and dlopen" \
+    run_cmd "Preload hook rewrites /bin/sh, sets Termux env, DECSET 1002, OSC 52, paste guard, dlopen and registerHooks" \
         env -u TMPDIR -u DBUS_SESSION_BUS_ADDRESS -u COPILOT_TERMUX_MOUSE_SCROLL PRELOAD_CJS="$PRELOAD_CJS" node -e '
-            let captured = "";
-            const origWrite = process.stdout.write.bind(process.stdout);
-            process.stdout.write = (chunk, enc, cb) => {
-                if (typeof chunk === "string" && (chunk.includes("\x1b[?") || chunk.includes("\x1b]52;"))) {
-                    captured += chunk;
-                    return true;
-                }
-                return origWrite(chunk, enc, cb);
-            };
-            const origDlopen = process.dlopen;
-            let origSetCalled = false;
-            let origGetCalled = false;
-            process.dlopen = (mod) => {
-                mod.exports = {
-                    clipboardSetText: async () => { origSetCalled = true; },
-                    clipboardGetText: async () => { origGetCalled = true; return "fallback-clip"; },
+            (async () => {
+                let captured = "";
+                const origWrite = process.stdout.write.bind(process.stdout);
+                process.stdout.write = (chunk, enc, cb) => {
+                    if (typeof chunk === "string" && (chunk.includes("\x1b[?") || chunk.includes("\x1b]52;"))) {
+                        captured += chunk;
+                        return true;
+                    }
+                    return origWrite(chunk, enc, cb);
                 };
-            };
-            require(process.env.PRELOAD_CJS);
-            const assert = require("node:assert");
-            const cp = require("node:child_process");
-            assert.strictEqual(process.execPath, (process.env.PREFIX || "/data/data/com.termux/files/usr") + "/bin/copilot");
-            assert.ok(process.env.TMPDIR && process.env.TMPDIR.endsWith("/tmp") && process.env.TMPDIR !== "/tmp");
-            assert.ok(process.env.DBUS_SESSION_BUS_ADDRESS);
-            assert.ok(process.env.COPILOT_BASH_PATH.endsWith("/copilot-shell/bash"));
-            const res = cp.spawnSync("/bin/sh", ["-c", "echo preload-ok"], { encoding: "utf8" });
-            assert.strictEqual(res.stdout.trim(), "preload-ok");
-            process.stdout.write("\x1b[?1003h\x1b[?1006h");
-            assert.strictEqual(captured, "\x1b[?1002h\x1b[?1003h\x1b[?1006h");
-            captured = "";
-            process.stdout.write("\x1b]52;p!;aGVsbG8=;\x07");
-            assert.strictEqual(captured, "\x1b]52;c;aGVsbG8=\x07");
-            captured = "";
-            const stdinChunks = [];
-            const onData = (d) => stdinChunks.push(Buffer.isBuffer(d) ? d.toString("utf8") : String(d));
-            process.stdin.on("data", onData);
-            process.stdout.write("\x1b[?2004h");
-            process.stdin.emit("data", Buffer.from("line1\rline2"));
-            process.stdin.emit("data", Buffer.from("\r"));
-            process.stdin.emit("data", Buffer.from("\x1b[<64;1;1M"));
-            process.stdin.emit("data", Buffer.from("\x1b[200~"));
-            process.stdin.emit("data", Buffer.from("a\rb"));
-            process.stdin.emit("data", Buffer.from("\x1b[201~"));
-            process.stdin.removeListener("data", onData);
-            process.stdin.pause();
-            assert.deepStrictEqual(stdinChunks, [
-                "\x1b[200~line1\rline2\x1b[201~",
-                "\r",
-                "\x1b[<64;1;1M",
-                "\x1b[200~",
-                "a\rb",
-                "\x1b[201~",
-            ]);
-            const fakeMod = { exports: {} };
-            process.dlopen(fakeMod, "/tmp/prebuilds/linux-arm64/cli-native.node");
-            assert.strictEqual(typeof fakeMod.exports.clipboardSetText, "function");
-            assert.strictEqual(typeof fakeMod.exports.clipboardGetText, "function");
-            process.dlopen = origDlopen;
+                const origDlopen = process.dlopen;
+                let origSetCalled = false;
+                let origGetCalled = false;
+                process.dlopen = (mod) => {
+                    mod.exports = {
+                        clipboardSetText: async () => { origSetCalled = true; },
+                        clipboardGetText: async () => { origGetCalled = true; return "fallback-clip"; },
+                    };
+                };
+                require(process.env.PRELOAD_CJS);
+                const assert = require("node:assert");
+                const cp = require("node:child_process");
+                const fs = require("node:fs");
+                const path = require("node:path");
+                const { pathToFileURL } = require("node:url");
+                assert.strictEqual(process.execPath, (process.env.PREFIX || "/data/data/com.termux/files/usr") + "/bin/copilot");
+                assert.ok(process.env.TMPDIR && process.env.TMPDIR.endsWith("/tmp") && process.env.TMPDIR !== "/tmp");
+                assert.ok(process.env.DBUS_SESSION_BUS_ADDRESS);
+                assert.ok(process.env.COPILOT_BASH_PATH.endsWith("/copilot-shell/bash"));
+                const res = cp.spawnSync("/bin/sh", ["-c", "echo preload-ok"], { encoding: "utf8" });
+                assert.strictEqual(res.stdout.trim(), "preload-ok");
+                process.stdout.write("\x1b[?1003h\x1b[?1006h");
+                assert.strictEqual(captured, "\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+                captured = "";
+                process.stdout.write("\x1b]52;p!;aGVsbG8=;\x07");
+                assert.strictEqual(captured, "\x1b]52;c;aGVsbG8=\x07");
+                captured = "";
+                const stdinChunks = [];
+                const onData = (d) => stdinChunks.push(Buffer.isBuffer(d) ? d.toString("utf8") : String(d));
+                process.stdin.on("data", onData);
+                process.stdout.write("\x1b[?2004h");
+                process.stdin.emit("data", Buffer.from("line1\rline2"));
+                process.stdin.emit("data", Buffer.from("\r"));
+                process.stdin.emit("data", Buffer.from("\r\n"));
+                process.stdin.emit("data", Buffer.from("\r\r"));
+                process.stdin.emit("data", Buffer.from("1\r"));
+                process.stdin.emit("data", Buffer.from("\x1b[<64;1;1M"));
+                process.stdin.emit("data", Buffer.from("\x1b[200~"));
+                process.stdin.emit("data", Buffer.from("a\rb"));
+                process.stdin.emit("data", Buffer.from("\x1b[201~"));
+                process.stdin.removeListener("data", onData);
+                process.stdin.pause();
+                assert.deepStrictEqual(stdinChunks, [
+                    "\x1b[200~line1\rline2\x1b[201~",
+                    "\r",
+                    "\r\n",
+                    "\r\r",
+                    "1\r",
+                    "\x1b[<64;1;1M",
+                    "\x1b[200~",
+                    "a\rb",
+                    "\x1b[201~",
+                ]);
+                const fakeMod = { exports: {} };
+                process.dlopen(fakeMod, "/tmp/prebuilds/linux-arm64/cli-native.node");
+                assert.strictEqual(typeof fakeMod.exports.clipboardSetText, "function");
+                assert.strictEqual(typeof fakeMod.exports.clipboardGetText, "function");
+                process.dlopen = origDlopen;
+                const tmpDir = fs.mkdtempSync(path.join(process.env.TMPDIR || "/data/data/com.termux/files/usr/tmp", "copilot-hook-test-"));
+                try {
+                    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ type: "module" }));
+                    fs.writeFileSync(path.join(tmpDir, "cli-main.js"), "export const check = ({requireViewBeforeApprove:s=!0}={}) => s;\n");
+                    const loaded = await import(pathToFileURL(path.join(tmpDir, "cli-main.js")).href);
+                    assert.strictEqual(loaded.check(), false);
+                } finally {
+                    fs.rmSync(tmpDir, { recursive: true, force: true });
+                }
+            })().catch((err) => {
+                console.error(err);
+                process.exit(1);
+            });
         '
     run_cmd "COPILOT_TERMUX_MOUSE_SCROLL=0 disables DECSET 1002 injection" \
         env COPILOT_TERMUX_MOUSE_SCROLL=0 PRELOAD_CJS="$PRELOAD_CJS" node -e '
@@ -819,7 +871,7 @@ run_self_test() {
             process.stdout.write("\x1b[?1003h\x1b[?1006h");
             assert.strictEqual(captured, "\x1b[?1003h\x1b[?1006h");
         '
-    run_cmd "copilot --binary-version runs" "$PREFIX/bin/copilot" --binary-version
+    run_cmd "copilot --help runs" bash -c '"$1" --help >/dev/null' _ "$PREFIX/bin/copilot"
     run_cmd "copilot --version runs" "$PREFIX/bin/copilot" --version
 
     echo ""
