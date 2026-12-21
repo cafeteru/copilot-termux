@@ -127,6 +127,17 @@ describe('Upstream @github/copilot compatibility contracts', () => {
     assert.equal(typeof mod.exports.clipboardGetText, 'function');
   });
 
+  it('cli-main.js still uses xdg-open for Linux link opening', (t) => {
+    const dir = requirePkgDir(t);
+    if (!dir) return;
+
+    const mainSrc = fs.readFileSync(path.join(dir, 'cli-main.js'), 'utf8');
+    assert.ok(
+      mainSrc.includes('case"linux":return{command:"xdg-open"') || mainSrc.includes('"xdg-open"'),
+      'cli-main.js no longer references xdg-open for Linux link opening'
+    );
+  });
+
   it('prebuilds/linux-*/runtime.node keeps COPILOT_DISABLE_KEYTAR env var', (t) => {
     const dir = requirePkgDir(t);
     if (!dir) return;
