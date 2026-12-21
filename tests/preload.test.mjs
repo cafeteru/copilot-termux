@@ -189,6 +189,90 @@ describe('copilot-termux-preload.cjs unit tests', () => {
     );
   });
 
+  it('routes http(s) xdg-open calls to termux-open-url when available and leaves others untouched', () => {
+    const withOpener = makeFakePrefix();
+    fs.writeFileSync(path.join(withOpener, 'bin', 'termux-open-url'), '#!/bin/sh\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(withOpener, 'bin', 'xdg-open'), '#!/bin/sh\n', { mode: 0o755 });
+
+    runIsolated(
+      `
+      const assert = require('node:assert/strict');
+      const cp = require('node:child_process');
+      const recorded = [];
+      cp.ChildProcess.prototype.spawn = function (options) {
+        recorded.push(structuredClone(options));
+        return 0;
+      };
+      require(process.env.PRELOAD_CJS);
+      const p = process.env.PREFIX;
+      const openUrl = p + '/bin/termux-open-url';
+      const xdgOpen = p + '/bin/xdg-open';
+      const fakeChild = Object.create(cp.ChildProcess.prototype);
+
+      cp.ChildProcess.prototype.spawn.call(fakeChild, {
+        file: 'xdg-open',
+        args: ['xdg-open', 'https://github.com'],
+        envPairs: [],
+      });
+      cp.ChildProcess.prototype.spawn.call(fakeChild, {
+        file: xdgOpen,
+        args: [xdgOpen, 'http://localhost:3000'],
+        envPairs: [],
+      });
+      cp.ChildProcess.prototype.spawn.call(fakeChild, {
+        file: '/usr/bin/xdg-open',
+        args: ['/usr/bin/xdg-open', 'HTTPS://example.com/path'],
+        envPairs: [],
+      });
+      cp.ChildProcess.prototype.spawn.call(fakeChild, {
+        file: 'xdg-open',
+        args: ['xdg-open', 'file:///tmp/a.md'],
+        envPairs: [],
+      });
+      cp.ChildProcess.prototype.spawn.call(fakeChild, {
+        file: 'xdg-open',
+        args: ['xdg-open', '--help'],
+        envPairs: [],
+      });
+
+      assert.equal(recorded[0].file, openUrl);
+      assert.deepEqual(recorded[0].args, [openUrl, 'https://github.com']);
+      assert.equal(recorded[1].file, openUrl);
+      assert.deepEqual(recorded[1].args, [openUrl, 'http://localhost:3000']);
+      assert.equal(recorded[2].file, openUrl);
+      assert.deepEqual(recorded[2].args, [openUrl, 'HTTPS://example.com/path']);
+      assert.equal(recorded[3].file, 'xdg-open');
+      assert.deepEqual(recorded[3].args, ['xdg-open', 'file:///tmp/a.md']);
+      assert.equal(recorded[4].file, 'xdg-open');
+      assert.deepEqual(recorded[4].args, ['xdg-open', '--help']);
+      `,
+      { prefixDir: withOpener }
+    );
+
+    // Without termux-open-url in $PREFIX/bin, keep xdg-open
+    runIsolated(
+      `
+      const assert = require('node:assert/strict');
+      const cp = require('node:child_process');
+      const recorded = [];
+      cp.ChildProcess.prototype.spawn = function (options) {
+        recorded.push(structuredClone(options));
+        return 0;
+      };
+      require(process.env.PRELOAD_CJS);
+      const fakeChild = Object.create(cp.ChildProcess.prototype);
+      cp.ChildProcess.prototype.spawn.call(fakeChild, {
+        file: 'xdg-open',
+        args: ['xdg-open', 'https://github.com'],
+        envPairs: [],
+      });
+      assert.equal(recorded[0].file, 'xdg-open');
+      assert.deepEqual(recorded[0].args, ['xdg-open', 'https://github.com']);
+      `,
+      { prefixDir: makeFakePrefix() }
+    );
+  });
+
   it('injects DECSET 1002 and normalizes OSC 52 on stdout without duplicating', () => {
     runIsolated(
       `

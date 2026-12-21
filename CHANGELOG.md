@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.4.4] - 2026-12-21
+
+### Fixed
+- Routed `http://`/`https://` `xdg-open` calls to `termux-open-url` (`am start`) in `copilot-termux-preload.cjs` so tapping web links works reliably on Android 14/15 while keeping `termux-open` for `file://` links.
+- Added unit, upstream compatibility, and `self-test` checks for `xdg-open` -> `termux-open-url` routing.
+
 ## [2.4.3] - 2026-12-21
 
 ### Fixed

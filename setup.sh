@@ -35,7 +35,7 @@ if [ "$ARCH" != "aarch64" ] && [ "$ARCH" != "arm64" ]; then
 fi
 
 # Configuration
-SETUP_VERSION="2.4.3"
+SETUP_VERSION="2.4.4"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 GLIBC_PREFIX="${PREFIX}/glibc"
 LD_SO="${GLIBC_PREFIX}/lib/ld-linux-aarch64.so.1"
@@ -245,6 +245,7 @@ const BASH_BIN = `${PREFIX}/bin/bash`;
 const SH_BIN = `${PREFIX}/bin/sh`;
 const SHELL_WRAPPER = `${GLIBC_PREFIX}/libexec/copilot-shell/bash`;
 const COPILOT_LAUNCHER = `${PREFIX}/bin/copilot`;
+const TERMUX_OPEN_URL = `${PREFIX}/bin/termux-open-url`;
 
 // 1. Point process.execPath and argv[0] to the Termux launcher
 Object.defineProperty(process, 'execPath', {
@@ -307,6 +308,17 @@ cp.ChildProcess.prototype.spawn = function (options) {
           options.args[0] = rewritten;
         }
         options.file = rewritten;
+      }
+      if (
+        (options.file === 'xdg-open' || options.file === `${PREFIX}/bin/xdg-open`) &&
+        Array.isArray(options.args) &&
+        options.args.length === 2 &&
+        typeof options.args[1] === 'string' &&
+        /^https?:\/\//i.test(options.args[1]) &&
+        fs.existsSync(TERMUX_OPEN_URL)
+      ) {
+        options.file = TERMUX_OPEN_URL;
+        options.args[0] = TERMUX_OPEN_URL;
       }
       if (Array.isArray(options.envPairs) && fs.existsSync(TERMUX_EXEC_SO)) {
         const hasPreload = options.envPairs.some((p) => p.startsWith('LD_PRELOAD='));
@@ -861,6 +873,27 @@ run_self_test() {
                 console.error(err);
                 process.exit(1);
             });
+        '
+    run_cmd "Preload hook routes http(s) xdg-open to termux-open-url" \
+        env PRELOAD_CJS="$PRELOAD_CJS" PREFIX="$PREFIX" node -e '
+            const assert = require("node:assert");
+            const cp = require("node:child_process");
+            const fs = require("node:fs");
+            const recorded = [];
+            cp.ChildProcess.prototype.spawn = function (options) {
+                recorded.push({ file: options.file, args: options.args.slice() });
+                return 0;
+            };
+            require(process.env.PRELOAD_CJS);
+            const expected = process.env.PREFIX + "/bin/termux-open-url";
+            assert.ok(fs.existsSync(expected), "termux-open-url missing at " + expected);
+            const fake = Object.create(cp.ChildProcess.prototype);
+            cp.ChildProcess.prototype.spawn.call(fake, { file: "xdg-open", args: ["xdg-open", "https://example.com"] });
+            cp.ChildProcess.prototype.spawn.call(fake, { file: "xdg-open", args: ["xdg-open", "file:///tmp/test.md"] });
+            assert.strictEqual(recorded[0].file, expected);
+            assert.deepStrictEqual(recorded[0].args, [expected, "https://example.com"]);
+            assert.strictEqual(recorded[1].file, "xdg-open");
+            assert.deepStrictEqual(recorded[1].args, ["xdg-open", "file:///tmp/test.md"]);
         '
     run_cmd "COPILOT_TERMUX_MOUSE_SCROLL=0 disables DECSET 1002 injection" \
         env COPILOT_TERMUX_MOUSE_SCROLL=0 PRELOAD_CJS="$PRELOAD_CJS" node -e '
