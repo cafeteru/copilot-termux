@@ -99,12 +99,26 @@ describe('copilot-termux-preload.cjs unit tests', () => {
       assert.equal(process.argv[0], p + '/bin/copilot');
       assert.equal(process.env.TMPDIR, p + '/tmp');
       assert.equal(process.env.DBUS_SESSION_BUS_ADDRESS, 'disabled:');
+      assert.equal(process.env.COPILOT_DISABLE_KEYTAR, '1');
       assert.equal(process.env.SHELL, p + '/glibc/libexec/copilot-shell/bash');
       assert.equal(process.env.COPILOT_BASH_PATH, p + '/glibc/libexec/copilot-shell/bash');
       `,
       {
         prefixDir: prefixWithWrapper,
-        env: { TMPDIR: '/tmp', DBUS_SESSION_BUS_ADDRESS: undefined },
+        env: { TMPDIR: '/tmp', DBUS_SESSION_BUS_ADDRESS: undefined, COPILOT_DISABLE_KEYTAR: undefined },
+      }
+    );
+
+    // Preserve explicit COPILOT_DISABLE_KEYTAR override
+    runIsolated(
+      `
+      const assert = require('node:assert/strict');
+      require(process.env.PRELOAD_CJS);
+      assert.equal(process.env.COPILOT_DISABLE_KEYTAR, '0');
+      `,
+      {
+        prefixDir: prefixWithWrapper,
+        env: { COPILOT_DISABLE_KEYTAR: '0' },
       }
     );
 

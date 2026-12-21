@@ -35,7 +35,7 @@ if [ "$ARCH" != "aarch64" ] && [ "$ARCH" != "arm64" ]; then
 fi
 
 # Configuration
-SETUP_VERSION="2.4.2"
+SETUP_VERSION="2.4.3"
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 GLIBC_PREFIX="${PREFIX}/glibc"
 LD_SO="${GLIBC_PREFIX}/lib/ld-linux-aarch64.so.1"
@@ -262,6 +262,10 @@ if (!process.env.TMPDIR || process.env.TMPDIR === '/tmp') {
 }
 if (!process.env.DBUS_SESSION_BUS_ADDRESS) {
   process.env.DBUS_SESSION_BUS_ADDRESS = 'disabled:';
+}
+// shortcut: undocumented Copilot CLI env var skips Secret Service keychain on /logout; upgrade if upstream adds a documented setting
+if (!process.env.COPILOT_DISABLE_KEYTAR) {
+  process.env.COPILOT_DISABLE_KEYTAR = '1';
 }
 const targetShell = fs.existsSync(SHELL_WRAPPER) ? SHELL_WRAPPER : BASH_BIN;
 process.env.SHELL = targetShell;
@@ -646,6 +650,7 @@ export SSL_CERT_FILE="\$PREFIX/etc/tls/cert.pem"
 export SSL_CERT_DIR="\$PREFIX/etc/tls/certs"
 export NODE_EXTRA_CA_CERTS="\$PREFIX/etc/tls/cert.pem"
 export DBUS_SESSION_BUS_ADDRESS="\${DBUS_SESSION_BUS_ADDRESS:-disabled:}"
+export COPILOT_DISABLE_KEYTAR="\${COPILOT_DISABLE_KEYTAR:-1}"
 export SHELL="\$SHELL_WRAPPER"
 export COPILOT_BASH_PATH="\$SHELL_WRAPPER"
 unset LD_PRELOAD
@@ -765,6 +770,7 @@ run_self_test() {
     run_cmd "copilot-termux-update tool present" test -x "$PREFIX/bin/copilot-termux-update"
     run_cmd "Launcher embeds update check and prompt" grep -q "setup_update_available" "$PREFIX/bin/copilot"
     run_cmd "Launcher uses semver comparison for updates" grep -q "ver_gt" "$PREFIX/bin/copilot"
+    run_cmd "Launcher disables keytar keychain probe" grep -q "COPILOT_DISABLE_KEYTAR" "$PREFIX/bin/copilot"
     run_cmd "Shell wrapper restores LD_PRELOAD, TMPDIR and DBUS guard" \
         env -u LD_PRELOAD -u TMPDIR -u DBUS_SESSION_BUS_ADDRESS "$SHELL_WRAPPER" -c \
         '[ -n "${LD_PRELOAD:-}" ] && [ "$TMPDIR" = "'"$PREFIX"'/tmp" ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]'
@@ -772,7 +778,7 @@ run_self_test() {
         env -u LD_PRELOAD "$SHELL_WRAPPER" -c \
         'f=$(mktemp) && printf "#!/usr/bin/env sh\necho shebang-ok\n" > "$f" && chmod +x "$f" && out=$("$f") && rm -f "$f" && [ "$out" = "shebang-ok" ]'
     run_cmd "Preload hook rewrites /bin/sh, sets Termux env, DECSET 1002, OSC 52, paste guard, dlopen and registerHooks" \
-        env -u TMPDIR -u DBUS_SESSION_BUS_ADDRESS -u COPILOT_TERMUX_MOUSE_SCROLL PRELOAD_CJS="$PRELOAD_CJS" node -e '
+        env -u TMPDIR -u DBUS_SESSION_BUS_ADDRESS -u COPILOT_DISABLE_KEYTAR -u COPILOT_TERMUX_MOUSE_SCROLL PRELOAD_CJS="$PRELOAD_CJS" node -e '
             (async () => {
                 let captured = "";
                 const origWrite = process.stdout.write.bind(process.stdout);
@@ -801,6 +807,7 @@ run_self_test() {
                 assert.strictEqual(process.execPath, (process.env.PREFIX || "/data/data/com.termux/files/usr") + "/bin/copilot");
                 assert.ok(process.env.TMPDIR && process.env.TMPDIR.endsWith("/tmp") && process.env.TMPDIR !== "/tmp");
                 assert.ok(process.env.DBUS_SESSION_BUS_ADDRESS);
+                assert.strictEqual(process.env.COPILOT_DISABLE_KEYTAR, "1");
                 assert.ok(process.env.COPILOT_BASH_PATH.endsWith("/copilot-shell/bash"));
                 const res = cp.spawnSync("/bin/sh", ["-c", "echo preload-ok"], { encoding: "utf8" });
                 assert.strictEqual(res.stdout.trim(), "preload-ok");

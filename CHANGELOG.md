@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.4.3] - 2026-12-21
+
+### Fixed
+- Set `COPILOT_DISABLE_KEYTAR=1` by default in `$PREFIX/bin/copilot` and `copilot-termux-preload.cjs` so `/logout` (`account.logout` / `session.account.logout`) removes saved credentials cleanly on Termux instead of failing with `Keychain error: Platform failure: no secret service provider or dbus session found`, and suppresses startup keychain warnings.
+
 ## [2.4.2] - 2026-12-08
 
 ### Fixed
