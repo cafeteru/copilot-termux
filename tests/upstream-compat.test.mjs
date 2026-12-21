@@ -126,4 +126,21 @@ describe('Upstream @github/copilot compatibility contracts', () => {
     assert.equal(typeof mod.exports.clipboardSetText, 'function');
     assert.equal(typeof mod.exports.clipboardGetText, 'function');
   });
+
+  it('prebuilds/linux-*/runtime.node keeps COPILOT_DISABLE_KEYTAR env var', (t) => {
+    const dir = requirePkgDir(t);
+    if (!dir) return;
+
+    const prebuildsDir = path.join(dir, 'prebuilds');
+    const linuxSubdirs = fs.readdirSync(prebuildsDir).filter((d) => d.startsWith('linux-'));
+    const runtimePath = linuxSubdirs
+      .map((d) => path.join(prebuildsDir, d, 'runtime.node'))
+      .find((p) => fs.existsSync(p));
+    assert.ok(runtimePath, 'runtime.node not found under prebuilds/linux-*');
+
+    assert.ok(
+      fs.readFileSync(runtimePath).includes(Buffer.from('COPILOT_DISABLE_KEYTAR')),
+      'runtime.node no longer contains COPILOT_DISABLE_KEYTAR; /logout keychain bypass may break on Termux'
+    );
+  });
 });
